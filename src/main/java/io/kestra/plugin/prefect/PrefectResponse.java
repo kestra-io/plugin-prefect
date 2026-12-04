@@ -22,7 +22,7 @@ public class PrefectResponse {
         }
 
         if (statusCode >= 400) {
-            String errorMessage = "Prefect API error (HTTP " + statusCode + "): " + response.getBody();
+            var errorMessage = "Prefect API error (HTTP " + statusCode + "): " + response.getBody();
             try {
                 Map<String, Object> errorBody = OBJECT_MAPPER.readValue(response.getBody(), Map.class);
                 if (errorBody.containsKey("detail")) {

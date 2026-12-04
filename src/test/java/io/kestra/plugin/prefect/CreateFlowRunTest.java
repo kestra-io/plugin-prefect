@@ -227,8 +227,8 @@ class CreateFlowRunTest {
     @Test
     void createAndPollGoThroughAuthenticatedProxy() throws Exception {
         var flowRunId = UUID.randomUUID().toString();
-        AtomicInteger getRunsCounter = new AtomicInteger();
-        HttpServer proxyServer = startStubServer(
+        var getRunsCounter = new AtomicInteger();
+        var proxyServer = startStubServer(
             flowRunId, getRunsCounter, new CopyOnWriteArrayList<>(), "COMPLETED", Duration.ZERO,
             new CountDownLatch(1), new CountDownLatch(1), PROXY_AUTHORIZATION);
 
@@ -245,7 +245,7 @@ class CreateFlowRunTest {
 
     @Test
     void wrongProxyCredentialsFailWithoutLeakingThem() throws Exception {
-        HttpServer proxyServer = startStubServer(
+        var proxyServer = startStubServer(
             UUID.randomUUID().toString(), new AtomicInteger(), new CopyOnWriteArrayList<>(), "COMPLETED", Duration.ZERO,
             new CountDownLatch(1), new CountDownLatch(1), PROXY_AUTHORIZATION);
 
@@ -335,10 +335,10 @@ class CreateFlowRunTest {
     @Test
     void killCancelsThroughProxyWithoutBlocking() throws Exception {
         var flowRunId = UUID.randomUUID().toString();
-        List<String> setStateBodies = new CopyOnWriteArrayList<>();
-        CountDownLatch setStateReceived = new CountDownLatch(1);
-        CountDownLatch setStateCompleted = new CountDownLatch(1);
-        HttpServer proxyServer = startStubServer(
+        var setStateBodies = new CopyOnWriteArrayList<String>();
+        var setStateReceived = new CountDownLatch(1);
+        var setStateCompleted = new CountDownLatch(1);
+        var proxyServer = startStubServer(
             flowRunId, new AtomicInteger(), setStateBodies, "RUNNING", Duration.ofSeconds(2),
             setStateReceived, setStateCompleted, PROXY_AUTHORIZATION);
 
@@ -443,7 +443,7 @@ class CreateFlowRunTest {
         CountDownLatch setStateCompleted,
         String expectedProxyAuthorization
     ) throws IOException {
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
 
         server.createContext("/", exchange -> {
             if (expectedProxyAuthorization != null

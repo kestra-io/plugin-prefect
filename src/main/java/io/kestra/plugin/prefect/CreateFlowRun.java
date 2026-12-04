@@ -370,7 +370,7 @@ public class CreateFlowRun extends Task implements RunnableTask<CreateFlowRun.Ou
                 var cancelResponseBody = PrefectResponse.parseResponseAsMap(cancelResponse);
                 var status = (String) cancelResponseBody.get("status");
                 if (!"ACCEPT".equals(status)) {
-                    String reason = extractReason(cancelResponseBody);
+                    var reason = extractReason(cancelResponseBody);
                     logger.warn(
                         "Prefect declined to cancel flow run '{}' (status: {}{}), the flow run may still be running on Prefect",
                         flowRunId,
@@ -477,8 +477,7 @@ public class CreateFlowRun extends Task implements RunnableTask<CreateFlowRun.Ou
             return null;
         }
 
-        // The core client hands the proxy to Apache HttpClient through a ProxySelector, which only honors HTTP
-        // proxies and silently goes direct for anything else, so reject other types instead of bypassing the proxy.
+        // Apache ignores non-HTTP proxies from core's ProxySelector and goes direct, so fail instead.
         var rType = proxy.getType() == null ? Proxy.Type.DIRECT : runContext.render(proxy.getType()).as(Proxy.Type.class).orElse(Proxy.Type.DIRECT);
         if (rType == Proxy.Type.DIRECT) {
             throw new IllegalArgumentException("The proxy `address` is set but its `type` is DIRECT. Set `proxy.type` to `HTTP` to use the proxy.");
