@@ -3,8 +3,10 @@ package io.kestra.plugin.prefect;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -20,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
+import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContext;
@@ -29,6 +32,7 @@ import jakarta.inject.Inject;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -39,6 +43,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @KestraTest
 class CreateFlowRunTest {
     private static final String DEPLOYMENT_ID = "test-deployment-id";
+    private static final String UNREACHABLE_API_URL = "http://prefect.invalid:4200/api";
+    private static final String PROXY_USERNAME = "proxy-user";
+    private static final String PROXY_PASSWORD = "proxy-secret";
+    private static final String PROXY_AUTHORIZATION = "Basic "
+        + Base64.getEncoder().encodeToString((PROXY_USERNAME + ":" + PROXY_PASSWORD).getBytes(StandardCharsets.UTF_8));
 
     @Inject
     private RunContextFactory runContextFactory;
@@ -215,6 +224,105 @@ class CreateFlowRunTest {
         }
     }
 
+    @Test
+    void createAndPollGoThroughAuthenticatedProxy() throws Exception {
+        String flowRunId = UUID.randomUUID().toString();
+        AtomicInteger getRunsCounter = new AtomicInteger();
+        HttpServer proxyServer = startStubServer(
+            flowRunId, getRunsCounter, new CopyOnWriteArrayList<>(), "COMPLETED", Duration.ZERO,
+            new CountDownLatch(1), new CountDownLatch(1), PROXY_AUTHORIZATION);
+
+        try {
+            var output = proxiedTask(proxyServer, PROXY_PASSWORD, Duration.ofMillis(100)).run(runContextFactory.of(Map.of()));
+
+            assertThat(output.getFlowRunId(), is(flowRunId));
+            assertThat(output.getState(), is("COMPLETED"));
+            assertThat(getRunsCounter.get(), greaterThanOrEqualTo(1));
+        } finally {
+            proxyServer.stop(0);
+        }
+    }
+
+    @Test
+    void wrongProxyCredentialsFailWithoutLeakingThem() throws Exception {
+        HttpServer proxyServer = startStubServer(
+            UUID.randomUUID().toString(), new AtomicInteger(), new CopyOnWriteArrayList<>(), "COMPLETED", Duration.ZERO,
+            new CountDownLatch(1), new CountDownLatch(1), PROXY_AUTHORIZATION);
+
+        try {
+            var task = proxiedTask(proxyServer, "wrong-password", Duration.ofMillis(100));
+            var thrown = assertThrows(Exception.class, () -> task.run(runContextFactory.of(Map.of())));
+
+            assertThat(thrown.getMessage(), containsString("407"));
+            assertThat(thrown.getMessage(), not(containsString("wrong-password")));
+        } finally {
+            proxyServer.stop(0);
+        }
+    }
+
+    @Test
+    void proxyAddressWithDirectTypeFailsFast() {
+        var task = CreateFlowRun.builder()
+            .apiUrl(Property.ofValue(UNREACHABLE_API_URL))
+            .deploymentId(Property.ofValue(DEPLOYMENT_ID))
+            .proxy(ProxyConfiguration.builder()
+                .address(Property.ofValue("127.0.0.1"))
+                .port(Property.ofValue(3128))
+                .build())
+            .build();
+
+        var thrown = assertThrows(IllegalArgumentException.class, () -> task.run(runContextFactory.of(Map.of())));
+
+        assertThat(thrown.getMessage(), containsString("proxy.type"));
+    }
+
+    @Test
+    void killCancelsThroughProxyWithoutBlocking() throws Exception {
+        String flowRunId = UUID.randomUUID().toString();
+        List<String> setStateBodies = new CopyOnWriteArrayList<>();
+        CountDownLatch setStateReceived = new CountDownLatch(1);
+        CountDownLatch setStateCompleted = new CountDownLatch(1);
+        HttpServer proxyServer = startStubServer(
+            flowRunId, new AtomicInteger(), setStateBodies, "RUNNING", Duration.ofSeconds(2),
+            setStateReceived, setStateCompleted, PROXY_AUTHORIZATION);
+
+        try {
+            var task = proxiedTask(proxyServer, PROXY_PASSWORD, Duration.ofSeconds(30));
+            var taskRun = runAsync(task, runContextFactory.of(Map.of()));
+
+            waitUntilPollLoopObservedState(taskRun.thread());
+
+            long start = System.nanoTime();
+            task.kill();
+            long killElapsedMs = Duration.ofNanos(System.nanoTime() - start).toMillis();
+
+            assertThat(killElapsedMs, lessThan(1_000L));
+            assertTrue(setStateReceived.await(5, TimeUnit.SECONDS));
+            assertThat(setStateBodies, hasSize(1));
+            assertThat(setStateBodies.getFirst(), containsString("CANCELLING"));
+            assertThat(taskRun.outcome().get(5, TimeUnit.SECONDS), is(notNullValue()));
+        } finally {
+            setStateCompleted.await(5, TimeUnit.SECONDS);
+            proxyServer.stop(0);
+        }
+    }
+
+    private CreateFlowRun proxiedTask(HttpServer proxyServer, String password, Duration pollFrequency) {
+        return CreateFlowRun.builder()
+            .apiUrl(Property.ofValue(UNREACHABLE_API_URL))
+            .deploymentId(Property.ofValue(DEPLOYMENT_ID))
+            .wait(Property.ofValue(true))
+            .pollFrequency(pollFrequency)
+            .proxy(ProxyConfiguration.builder()
+                .type(Property.ofValue(Proxy.Type.HTTP))
+                .address(Property.ofValue("127.0.0.1"))
+                .port(Property.ofValue(proxyServer.getAddress().getPort()))
+                .username(Property.ofValue(PROXY_USERNAME))
+                .password(Property.ofValue(password))
+                .build())
+            .build();
+    }
+
     private CreateFlowRun flowRunTask(HttpServer server, Duration pollFrequency) {
         return CreateFlowRun.builder()
             .apiUrl(Property.ofValue("http://localhost:" + server.getAddress().getPort() + "/api"))
@@ -262,13 +370,40 @@ class CreateFlowRunTest {
         CountDownLatch setStateReceived,
         CountDownLatch setStateCompleted
     ) throws IOException {
-        HttpServer server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        return startStubServer(flowRunId, getRunsCounter, setStateBodies, polledStateType, setStateDelay, setStateReceived, setStateCompleted, null);
+    }
 
-        server.createContext("/api/deployments/" + DEPLOYMENT_ID + "/create_flow_run", exchange ->
-            sendJson(exchange, 200, "{\"id\":\"" + flowRunId + "\",\"state\":{\"type\":\"SCHEDULED\",\"name\":\"Scheduled\"}}"));
+    /**
+     * When {@code expectedProxyAuthorization} is set, the server behaves as an authenticating forward proxy: it
+     * answers 407 until the matching {@code Proxy-Authorization} arrives, then serves the Prefect stubs itself.
+     */
+    private static HttpServer startStubServer(
+        String flowRunId,
+        AtomicInteger getRunsCounter,
+        List<String> setStateBodies,
+        String polledStateType,
+        Duration setStateDelay,
+        CountDownLatch setStateReceived,
+        CountDownLatch setStateCompleted,
+        String expectedProxyAuthorization
+    ) throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
 
-        server.createContext("/api/flow_runs/" + flowRunId, exchange -> {
-            if (exchange.getRequestURI().getPath().endsWith("/set_state")) {
+        server.createContext("/", exchange -> {
+            if (expectedProxyAuthorization != null
+                && !expectedProxyAuthorization.equals(exchange.getRequestHeaders().getFirst("Proxy-Authorization"))) {
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().add("Proxy-Authenticate", "Basic realm=\"x\"");
+                exchange.sendResponseHeaders(407, -1);
+                exchange.close();
+                return;
+            }
+
+            String path = exchange.getRequestURI().getPath();
+            if (path.equals("/api/deployments/" + DEPLOYMENT_ID + "/create_flow_run")) {
+                exchange.getRequestBody().readAllBytes();
+                sendJson(exchange, 200, "{\"id\":\"" + flowRunId + "\",\"state\":{\"type\":\"SCHEDULED\",\"name\":\"Scheduled\"}}");
+            } else if (path.equals("/api/flow_runs/" + flowRunId + "/set_state")) {
                 // Record the body and signal receipt immediately, before the artificial delay, so
                 // tests can observe the request landed without waiting out the full delay.
                 String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
@@ -283,13 +418,15 @@ class CreateFlowRunTest {
                 }
                 sendJson(exchange, 200, "{\"status\":\"ACCEPT\",\"state\":{\"type\":\"CANCELLING\",\"name\":\"Cancelling\"}}");
                 setStateCompleted.countDown();
-            } else {
+            } else if (path.equals("/api/flow_runs/" + flowRunId)) {
                 getRunsCounter.incrementAndGet();
                 sendJson(
                     exchange,
                     200,
                     "{\"id\":\"" + flowRunId + "\",\"state\":{\"type\":\"" + polledStateType + "\",\"name\":\"" + polledStateType + "\"}}"
                 );
+            } else {
+                sendJson(exchange, 404, "{\"detail\":\"not found\"}");
             }
         });
 

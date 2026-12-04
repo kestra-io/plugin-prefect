@@ -1,14 +1,17 @@
 package io.kestra.plugin.prefect;
 
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
+import io.kestra.core.http.HttpRequest;
+import io.kestra.core.http.client.HttpClient;
+import io.kestra.core.http.client.configurations.HttpConfiguration;
+import io.kestra.core.http.client.configurations.ProxyConfiguration;
+import io.kestra.core.http.client.configurations.TimeoutConfiguration;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContext;
 import io.kestra.core.models.annotations.PluginProperty;
 import lombok.*;
 
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
 
 @Builder
 @Getter
@@ -29,7 +32,9 @@ public class PrefectConnection {
     // Optional: only required for Prefect Cloud
     private Property<String> workspaceId;
 
-    public HttpRequest.Builder request(RunContext runContext, String path) throws IllegalVariableEvaluationException {
+    private ProxyConfiguration proxy;
+
+    public HttpRequest request(RunContext runContext, String method, String path, Object body) throws IllegalVariableEvaluationException {
         String rApiUrl = runContext.render(apiUrl).as(String.class).orElseThrow();
 
         // Build URL - for Prefect Cloud, include account and workspace in path
@@ -48,10 +53,15 @@ public class PrefectConnection {
             url = rApiUrl + path;
         }
 
-        HttpRequest.Builder builder = HttpRequest.newBuilder()
+        var builder = HttpRequest.builder()
             .uri(URI.create(url))
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json");
+            .method(method)
+            .addHeader("Accept", "application/json");
+
+        // The JSON request body sets its own Content-Type
+        if (body != null) {
+            builder.body(HttpRequest.JsonRequestBody.builder().content(body).build());
+        }
 
         // Add Authorization header only if API key is provided
         // - Prefect Cloud: Use Bearer token authentication
@@ -61,31 +71,37 @@ public class PrefectConnection {
             if (rApiKey != null && !rApiKey.isEmpty()) {
                 if (isCloud()) {
                     // Prefect Cloud uses Bearer token
-                    builder.header("Authorization", "Bearer " + rApiKey);
+                    builder.addHeader("Authorization", "Bearer " + rApiKey);
                 } else {
                     // Self-hosted Prefect uses Basic authentication
                     // apiKey should contain base64-encoded "admin:pass"
                     // If it doesn't start with "Basic ", prepend it
                     if (rApiKey.startsWith("Basic ")) {
-                        builder.header("Authorization", rApiKey);
+                        builder.addHeader("Authorization", rApiKey);
                     } else {
-                        builder.header("Authorization", "Basic " + rApiKey);
+                        builder.addHeader("Authorization", "Basic " + rApiKey);
                     }
                 }
             }
         }
 
-        return builder;
+        return builder.build();
     }
 
     public boolean isCloud() {
         return accountId != null && workspaceId != null;
     }
 
-    public static HttpClient httpClient() {
-        return HttpClient.newBuilder()
-            .version(HttpClient.Version.HTTP_2)
-            .followRedirects(HttpClient.Redirect.NORMAL)
+    /**
+     * Failed responses are returned instead of thrown so that {@link PrefectResponse} keeps owning the error messages.
+     */
+    public HttpClient httpClient(RunContext runContext, TimeoutConfiguration timeout) throws IllegalVariableEvaluationException {
+        var configuration = HttpConfiguration.builder()
+            .proxy(proxy)
+            .timeout(timeout)
+            .allowFailed(Property.ofValue(true))
             .build();
+
+        return new HttpClient(runContext, configuration);
     }
 }
