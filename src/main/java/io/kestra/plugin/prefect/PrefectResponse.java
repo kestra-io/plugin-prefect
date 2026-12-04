@@ -38,12 +38,19 @@ public class PrefectResponse {
     }
 
     public static <T> T parseResponse(HttpResponse<String> response, Class<T> clazz) throws IOException {
-        checkError(response);
-        return OBJECT_MAPPER.readValue(response.getBody(), clazz);
+        return OBJECT_MAPPER.readValue(requireBody(response), clazz);
     }
 
     public static Map<String, Object> parseResponseAsMap(HttpResponse<String> response) throws IOException {
+        return OBJECT_MAPPER.readValue(requireBody(response), Map.class);
+    }
+
+    private static String requireBody(HttpResponse<String> response) throws IOException {
         checkError(response);
-        return OBJECT_MAPPER.readValue(response.getBody(), Map.class);
+        var body = response.getBody();
+        if (body == null || body.isBlank()) {
+            throw new IOException("Prefect API returned an empty response body (HTTP " + response.getStatus().getCode() + ").");
+        }
+        return body;
     }
 }

@@ -379,6 +379,26 @@ class CreateFlowRunTest {
             .build();
     }
 
+    @Test
+    void emptyResponseBodyFailsWithClearMessage() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            exchange.sendResponseHeaders(204, -1);
+            exchange.close();
+        });
+        server.start();
+
+        try {
+            var task = flowRunTask(server, Duration.ofMillis(100));
+            var thrown = assertThrows(IOException.class, () -> task.run(runContextFactory.of(Map.of())));
+
+            assertThat(thrown.getMessage(), containsString("empty response body (HTTP 204)"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private CreateFlowRun flowRunTask(HttpServer server, Duration pollFrequency) {
         return CreateFlowRun.builder()
             .apiUrl(Property.ofValue("http://localhost:" + server.getAddress().getPort() + "/api"))
