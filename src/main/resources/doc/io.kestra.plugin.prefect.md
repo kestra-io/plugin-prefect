@@ -6,7 +6,7 @@ Trigger Prefect flow runs from Kestra flows and optionally wait for completion.
 
 Set `apiKey` to your Prefect API key. For Prefect Cloud, also set `accountId` and `workspaceId` (both UUIDs from your Cloud workspace URL). For self-hosted Prefect, set `apiUrl` to your server's API endpoint (e.g. `http://127.0.0.1:4200/api`) and omit `accountId`/`workspaceId`. Store `apiKey` in a [secret](https://kestra.io/docs/concepts/secret) and set connection properties on each task.
 
-To reach the Prefect API through an HTTP proxy, set `proxy` with `type: HTTP`, `address`, `port` and, for Basic authentication, `username` and `password` (store them as secrets). `type` must be `HTTP`: it defaults to `DIRECT`, which is rejected when an address is set. Create, status polling and cancellation all use the proxy.
+To reach the Prefect API through an HTTP proxy, set `proxy` with `type: HTTP`, `address`, `port` and, for Basic authentication, `username` and `password` (store them as secrets). `type` must be `HTTP`: it defaults to `DIRECT`, and both `DIRECT` and `SOCKS` are rejected when an address is set (SOCKS proxies are not supported). Create, status polling and cancellation all use the proxy.
 
 ## Tasks
 

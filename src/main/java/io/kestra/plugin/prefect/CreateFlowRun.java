@@ -195,7 +195,7 @@ public class CreateFlowRun extends Task implements RunnableTask<CreateFlowRun.Ou
     @Schema(
         title = "HTTP proxy",
         description = """
-            Proxy used for every call to the Prefect API (create, poll and cancel). `type: HTTP` must be set, otherwise the proxy is rejected; `address` and `port` are required together, `username` and `password` are optional for proxies with Basic authentication. Leave empty to connect directly."""
+            Proxy used for every call to the Prefect API (create, poll and cancel). Only HTTP proxies are supported: `type: HTTP` must be set, otherwise the proxy is rejected (`DIRECT` and `SOCKS` fail fast); `address` and `port` are required together, `username` and `password` are optional for proxies with Basic authentication. Leave empty to connect directly."""
     )
     @PluginProperty(group = "connection")
     @ToString.Exclude
@@ -347,7 +347,7 @@ public class CreateFlowRun extends Task implements RunnableTask<CreateFlowRun.Ou
     }
 
     private void sendCancel(RunContext runContext, PrefectConnection connection, String flowRunId, String targetStateType, String targetStateName) {
-        Logger logger = runContext.logger();
+        var logger = runContext.logger();
 
         try {
             Map<String, Object> state = new HashMap<>();
@@ -365,10 +365,10 @@ public class CreateFlowRun extends Task implements RunnableTask<CreateFlowRun.Ou
 
             try (var client = connection.httpClient(runContext, timeout)) {
                 var cancelRequest = connection.request(runContext, "POST", "/flow_runs/" + flowRunId + "/set_state", requestBody);
-                HttpResponse<String> cancelResponse = client.request(cancelRequest, String.class);
+                var cancelResponse = client.request(cancelRequest, String.class);
 
-                Map<String, Object> cancelResponseBody = PrefectResponse.parseResponseAsMap(cancelResponse);
-                String status = (String) cancelResponseBody.get("status");
+                var cancelResponseBody = PrefectResponse.parseResponseAsMap(cancelResponse);
+                var status = (String) cancelResponseBody.get("status");
                 if (!"ACCEPT".equals(status)) {
                     String reason = extractReason(cancelResponseBody);
                     logger.warn(
@@ -397,7 +397,7 @@ public class CreateFlowRun extends Task implements RunnableTask<CreateFlowRun.Ou
     public Output run(RunContext runContext) throws Exception {
         Logger logger = runContext.logger();
 
-        validateProxy(runContext);
+        var proxyEndpoint = validateProxy(runContext);
 
         // Build connection
         PrefectConnection connection = PrefectConnection.builder()
@@ -430,14 +430,13 @@ public class CreateFlowRun extends Task implements RunnableTask<CreateFlowRun.Ou
                 response = httpClient.request(request, String.class);
             } catch (Exception e) {
                 throw new Exception(
-                    "Failed to connect to Prefect API at " + request.getUri() +
-                        ". Please verify the Prefect server is running and accessible. Error: " + e.getMessage(),
+                    "Failed to connect to Prefect API at " + request.getUri() + unreachableHint(proxyEndpoint) + " Error: " + e.getMessage(),
                     e
                 );
             }
-            Map<String, Object> flowRunResponse = PrefectResponse.parseResponseAsMap(response);
+            var flowRunResponse = PrefectResponse.parseResponseAsMap(response);
 
-            String flowRunId = (String) flowRunResponse.get("id");
+            var flowRunId = (String) flowRunResponse.get("id");
             logger.info("Created flow run with ID: {}", flowRunId);
             trackedFlowRunId.set(flowRunId);
 
@@ -448,12 +447,12 @@ public class CreateFlowRun extends Task implements RunnableTask<CreateFlowRun.Ou
             }
 
             // Wait for completion if requested
-            Boolean shouldWait = runContext.render(wait).as(Boolean.class).orElse(true);
+            var shouldWait = runContext.render(wait).as(Boolean.class).orElse(true);
             String finalState = null;
 
             if (shouldWait) {
                 logger.info("Waiting for flow run to complete (polling every {})", pollFrequency);
-                finalState = waitForCompletion(runContext, connection, httpClient, flowRunId);
+                finalState = waitForCompletion(runContext, connection, httpClient, flowRunId, proxyEndpoint);
                 logger.info("Flow run completed with state: {}", finalState);
             }
 
@@ -465,23 +464,44 @@ public class CreateFlowRun extends Task implements RunnableTask<CreateFlowRun.Ou
         }
     }
 
-    private void validateProxy(RunContext runContext) throws Exception {
+    /**
+     * @return the rendered proxy as `address:port` (never the credentials), or null when no proxy is set
+     */
+    private String validateProxy(RunContext runContext) throws Exception {
         if (proxy == null || proxy.getAddress() == null) {
-            return;
+            return null;
         }
 
         var rAddress = runContext.render(proxy.getAddress()).as(String.class).orElse(null);
         if (rAddress == null || rAddress.isEmpty()) {
-            return;
+            return null;
         }
 
+        // The core client hands the proxy to Apache HttpClient through a ProxySelector, which only honors HTTP
+        // proxies and silently goes direct for anything else, so reject other types instead of bypassing the proxy.
         var rType = proxy.getType() == null ? Proxy.Type.DIRECT : runContext.render(proxy.getType()).as(Proxy.Type.class).orElse(Proxy.Type.DIRECT);
         if (rType == Proxy.Type.DIRECT) {
-            throw new IllegalArgumentException("The proxy `address` is set but its `type` is DIRECT. Set `proxy.type` to `HTTP` (or `SOCKS`) to use the proxy.");
+            throw new IllegalArgumentException("The proxy `address` is set but its `type` is DIRECT. Set `proxy.type` to `HTTP` to use the proxy.");
         }
+        if (rType != Proxy.Type.HTTP) {
+            throw new IllegalArgumentException("SOCKS proxies are not supported. Set `proxy.type` to `HTTP` and use an HTTP proxy.");
+        }
+
+        var rPort = proxy.getPort() == null ? null : runContext.render(proxy.getPort()).as(Integer.class).orElse(null);
+        if (rPort == null) {
+            throw new IllegalArgumentException("The proxy `address` is set but `proxy.port` is missing. Set `proxy.port` to the port of your HTTP proxy.");
+        }
+
+        return rAddress + ":" + rPort;
     }
 
-    private String waitForCompletion(RunContext runContext, PrefectConnection connection, HttpClient httpClient, String flowRunId) throws Exception {
+    private static String unreachableHint(String proxyEndpoint) {
+        return proxyEndpoint == null
+            ? ". Please verify the Prefect server is running and accessible."
+            : " through proxy " + proxyEndpoint + ". Please verify the proxy is reachable and accepts the configured credentials, and that the Prefect server is accessible through it.";
+    }
+
+    private String waitForCompletion(RunContext runContext, PrefectConnection connection, HttpClient httpClient, String flowRunId, String proxyEndpoint) throws Exception {
         while (true) {
             if (isCancelled.get()) {
                 throw new Exception("Flow run '" + flowRunId + "' polling was stopped because the task was killed or the worker is shutting down");
@@ -494,8 +514,7 @@ public class CreateFlowRun extends Task implements RunnableTask<CreateFlowRun.Ou
                 statusResponse = httpClient.request(statusRequest, String.class);
             } catch (Exception e) {
                 throw new Exception(
-                    "Failed to poll flow run status from Prefect API at " + statusRequest.getUri() +
-                        ". Please verify the Prefect server is running and accessible. Error: " + e.getMessage(),
+                    "Failed to poll flow run status from Prefect API at " + statusRequest.getUri() + unreachableHint(proxyEndpoint) + " Error: " + e.getMessage(),
                     e
                 );
             }

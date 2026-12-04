@@ -226,7 +226,7 @@ class CreateFlowRunTest {
 
     @Test
     void createAndPollGoThroughAuthenticatedProxy() throws Exception {
-        String flowRunId = UUID.randomUUID().toString();
+        var flowRunId = UUID.randomUUID().toString();
         AtomicInteger getRunsCounter = new AtomicInteger();
         HttpServer proxyServer = startStubServer(
             flowRunId, getRunsCounter, new CopyOnWriteArrayList<>(), "COMPLETED", Duration.ZERO,
@@ -277,8 +277,64 @@ class CreateFlowRunTest {
     }
 
     @Test
+    void proxyWithSocksTypeFailsFast() {
+        var task = CreateFlowRun.builder()
+            .apiUrl(Property.ofValue(UNREACHABLE_API_URL))
+            .deploymentId(Property.ofValue(DEPLOYMENT_ID))
+            .proxy(ProxyConfiguration.builder()
+                .type(Property.ofValue(Proxy.Type.SOCKS))
+                .address(Property.ofValue("127.0.0.1"))
+                .port(Property.ofValue(1080))
+                .build())
+            .build();
+
+        var thrown = assertThrows(IllegalArgumentException.class, () -> task.run(runContextFactory.of(Map.of())));
+
+        assertThat(thrown.getMessage(), containsString("SOCKS proxies are not supported"));
+        assertThat(thrown.getMessage(), containsString("HTTP"));
+    }
+
+    @Test
+    void proxyAddressWithoutPortFailsFast() {
+        var task = CreateFlowRun.builder()
+            .apiUrl(Property.ofValue(UNREACHABLE_API_URL))
+            .deploymentId(Property.ofValue(DEPLOYMENT_ID))
+            .proxy(ProxyConfiguration.builder()
+                .type(Property.ofValue(Proxy.Type.HTTP))
+                .address(Property.ofValue("127.0.0.1"))
+                .build())
+            .build();
+
+        var thrown = assertThrows(IllegalArgumentException.class, () -> task.run(runContextFactory.of(Map.of())));
+
+        assertThat(thrown.getMessage(), containsString("`proxy.port`"));
+    }
+
+    @Test
+    void unreachableProxyErrorNamesProxyWithoutCredentials() {
+        var task = CreateFlowRun.builder()
+            .apiUrl(Property.ofValue(UNREACHABLE_API_URL))
+            .deploymentId(Property.ofValue(DEPLOYMENT_ID))
+            .proxy(ProxyConfiguration.builder()
+                .type(Property.ofValue(Proxy.Type.HTTP))
+                .address(Property.ofValue("127.0.0.1"))
+                .port(Property.ofValue(1))
+                .username(Property.ofValue(PROXY_USERNAME))
+                .password(Property.ofValue(PROXY_PASSWORD))
+                .build())
+            .build();
+
+        var thrown = assertThrows(Exception.class, () -> task.run(runContextFactory.of(Map.of())));
+
+        assertThat(thrown.getMessage(), containsString("through proxy 127.0.0.1:1"));
+        assertThat(thrown.getMessage(), not(containsString("Prefect server is running")));
+        assertThat(thrown.getMessage(), not(containsString(PROXY_USERNAME)));
+        assertThat(thrown.getMessage(), not(containsString(PROXY_PASSWORD)));
+    }
+
+    @Test
     void killCancelsThroughProxyWithoutBlocking() throws Exception {
-        String flowRunId = UUID.randomUUID().toString();
+        var flowRunId = UUID.randomUUID().toString();
         List<String> setStateBodies = new CopyOnWriteArrayList<>();
         CountDownLatch setStateReceived = new CountDownLatch(1);
         CountDownLatch setStateCompleted = new CountDownLatch(1);
@@ -292,9 +348,9 @@ class CreateFlowRunTest {
 
             waitUntilPollLoopObservedState(taskRun.thread());
 
-            long start = System.nanoTime();
+            var start = System.nanoTime();
             task.kill();
-            long killElapsedMs = Duration.ofNanos(System.nanoTime() - start).toMillis();
+            var killElapsedMs = Duration.ofNanos(System.nanoTime() - start).toMillis();
 
             assertThat(killElapsedMs, lessThan(1_000L));
             assertTrue(setStateReceived.await(5, TimeUnit.SECONDS));
@@ -399,7 +455,7 @@ class CreateFlowRunTest {
                 return;
             }
 
-            String path = exchange.getRequestURI().getPath();
+            var path = exchange.getRequestURI().getPath();
             if (path.equals("/api/deployments/" + DEPLOYMENT_ID + "/create_flow_run")) {
                 exchange.getRequestBody().readAllBytes();
                 sendJson(exchange, 200, "{\"id\":\"" + flowRunId + "\",\"state\":{\"type\":\"SCHEDULED\",\"name\":\"Scheduled\"}}");
